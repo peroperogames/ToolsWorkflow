@@ -237,10 +237,36 @@ def ensure_project(owner: str, repo: str, number: int, cli: str) -> Optional[str
         return None
     if rc != 0 or not pr_workspace.is_project(owner, repo, number):
         log(f"unity projects {subcommand} failed (exit {rc}): {output.strip()[-500:]}")
+        _print_hub_log(output)
         return None
     log(f"Unity project created at {project}.")
     prepare_manifest(str(project))
     return str(project)
+
+
+def _print_hub_log(output: str, lines: int = 40) -> None:
+    """The tail of the Hub CLI's own log, when it names one.
+
+    `unity projects create` answers with "Error: Unity exited with code 1. See log:
+    /tmp/unity-hub-cli-create-....log" and nothing else, so the reason — an editor
+    that is not installed, a licence that is not activated, a template that is not
+    there — only exists in that file. A runner is not always reachable to read it,
+    so it is printed where the job log is.
+    """
+    match = re.search(r"See log:\s*(\S+)", output or "")
+    if not match:
+        return
+    path = match.group(1)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            tail = handle.read().splitlines()[-lines:]
+    except OSError as exc:
+        log(f"Could not read {path}: {exc}")
+        return
+    log(f"--- {path} (last {len(tail)} lines) ---")
+    for line in tail:
+        log(line)
+    log("--- end of the Hub CLI log ---")
 
 
 def reserve_project(owner: str, repo: str, number: int) -> Optional[str]:
