@@ -64,7 +64,7 @@ PROMPT_TARGET = "peroperogames/ToolsWorkflow/review/prompt.md"
 DEFAULT_PROJECT_PROMPT_PATH = ".github/ai-review.md"
 
 # Bumped whenever behaviour changes, so the job log shows which build ran.
-VERSION = "2026-11-04.unity.181"
+VERSION = "2026-11-04.unity.182"
 
 # Sections the review body is assembled from when the model only returns
 # comments (JSON-only prompt) rather than ready-made Markdown.
@@ -1862,6 +1862,50 @@ def post_inline_comments(
             log(f"Warning: inline comment failed ({c.get('path')}:{c.get('line')}): {exc}")
     log(f"Posted {posted}/{len(comments)} inline comment(s).")
     return posted
+
+
+def post_comments_as_one_review(
+    gh: GitHubClient,
+    owner: str,
+    repo: str,
+    number: int,
+    head_sha: str,
+    comments: List[Dict[str, Any]],
+    what: str = "finding",
+    posted_ids: Optional[List[int]] = None,
+) -> int:
+    """Post ``comments`` as one review, or one comment each if that is refused.
+
+    One review is one notification and one entry in the pull request's history; a
+    loop of single comments is one of each per finding, which is what every path
+    that did its own posting ended up doing differently. The fallback exists
+    because a refused review must not lose the findings — it is a worse shape, not
+    an acceptable one.
+    """
+    if not comments:
+        return 0
+    if not head_sha:
+        log(f"Warning: no commit id available; skipping {len(comments)} {what}(s).")
+        return 0
+    try:
+        review = gh.post_review(
+            owner, repo, number, "", event="COMMENT", comments=comments
+        )
+    except Exception as exc:  # noqa: BLE001 - the findings outrank the shape
+        log(
+            f"Warning: could not post {len(comments)} {what}(s) as one review "
+            f"({exc}); posting them one by one instead."
+        )
+        return post_inline_comments(
+            gh, owner, repo, number, head_sha, comments, posted_ids=posted_ids
+        )
+    found = (review or {}).get("comments") or []
+    for comment in found:
+        comment_id = (comment or {}).get("id")
+        if isinstance(comment_id, int) and posted_ids is not None:
+            posted_ids.append(comment_id)
+    log(f"Posted {len(comments)} {what}(s) as one review.")
+    return len(comments)
 
 
 def _pending_reviews(
@@ -5093,7 +5137,9 @@ def report_build_result(
     if not config.dry_run:
         normalized = normalize_inline_comments(raw, files)
         if normalized:
-            post_inline_comments(gh, owner, repo, number, head_sha, normalized)
+            post_comments_as_one_review(
+                gh, owner, repo, number, head_sha, normalized, what="compile error"
+            )
 
     # One status comment summarising anything not pinned to a line.
     status_lines: List[str] = [result.summary()]
@@ -5896,8 +5942,9 @@ def run_static_analysis(
         collector.extend(normalized)
         log(f"ReSharper: holding {len(normalized)} finding(s) for the review.")
         return len(normalized)
-    return post_inline_comments(
-        gh, owner, repo, number, pr.get("head", {}).get("sha", ""), normalized
+    return post_comments_as_one_review(
+        gh, owner, repo, number, pr.get("head", {}).get("sha", ""), normalized,
+        what="static-analysis finding",
     )
 
 
@@ -7045,13 +7092,9 @@ def _post_unclaimed_static_comments(
     if not head_sha:
         log("Warning: no commit id, so the static analysis's findings are dropped.")
         return
-    try:
-        gh.post_review(owner, repo, number, "", event="COMMENT", comments=carried)
-        log(f"Posted {len(carried)} static-analysis finding(s) as one review.")
-    except Exception as exc:  # noqa: BLE001 - the findings are worth one more try
-        log(f"Warning: could not post the static analysis's findings ({exc}); "
-            "posting them one by one instead.")
-        post_inline_comments(gh, owner, repo, number, head_sha, carried)
+    post_comments_as_one_review(
+        gh, owner, repo, number, head_sha, carried, what="static-analysis finding"
+    )
     if comments is None:
         _clear_static_comments(owner, repo, number, pr)
 
@@ -7449,10 +7492,11 @@ def stage_review(
     if config.silent:
         result = gh.post_comment(owner, repo, number, review_text)
         log("Posted review as a regular comment (silent mode).")
-        # A regular comment cannot carry inline comments, so post them one by one.
-        post_inline_comments(
+        # A regular comment cannot carry inline comments, so they go out as their
+        # own review — one, not one per finding.
+        post_comments_as_one_review(
             gh, owner, repo, number, pr.get("head", {}).get("sha", ""), inline,
-            posted_ids=posted_ids,
+            what="finding", posted_ids=posted_ids,
         )
     else:
         try:
