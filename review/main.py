@@ -64,7 +64,7 @@ PROMPT_TARGET = "peroperogames/ToolsWorkflow/review/prompt.md"
 DEFAULT_PROJECT_PROMPT_PATH = ".github/ai-review.md"
 
 # Bumped whenever behaviour changes, so the job log shows which build ran.
-VERSION = "2026-11-04.unity.182"
+VERSION = "2026-11-04.unity.183"
 
 # Sections the review body is assembled from when the model only returns
 # comments (JSON-only prompt) rather than ready-made Markdown.
@@ -288,6 +288,9 @@ INTENT_CLASSIFIER_PROMPT = (
     "through an explicit `prompt(this):` / `prompt(base):` command, which never "
     "reaches this classifier.\n"
     "Rules:\n"
+    "- `resolve` / `close` / `关闭` with findings, warnings or threads after it is "
+    "a thread action, not a request to edit code: 'resolve all resharper warnings' "
+    "means close those threads, so it is never 'code_change'.\n"
     "- An imperative is not an order when the same comment argues against it, "
     "or explains that the current behaviour is a deliberate decision: '把吞错去掉…"
     "但这正是有意引入的软失败设计，属于库级契约变更' is the author weighing a "
@@ -2591,6 +2594,80 @@ def settle_scope(
     return wanted or None, changed_paths
 
 
+def handle_resolve_command(ctx: CommandContext, command: Command) -> int:
+    """``@bot resolve [word]`` — close the open threads that word names.
+
+    Not a review and not a code change: the author is saying "these are dealt
+    with" about a class of finding — `resolve resharper` — and the run does
+    exactly that. No build, no new inline comment, no approval; a thread is closed
+    because it was asked for, not because a model judged the code.
+
+    `resolve 所有 resharper 警告` used to reach the intent classifier, which read
+    "resolve these warnings" as "change the code so the warnings go away" and
+    opened a pull request. That is the one reading this command removes: a word
+    after `resolve` is a filter, never an instruction to edit anything.
+    """
+    # The words a filter can carry beyond the subject are noise: `所有 resharper
+    # 警告` names one thing to match on, and it is `resharper`.
+    FILLER = {
+        "所有", "全部", "那些", "这些", "都", "的", "了", "吧", "呢",
+        "all", "the", "those", "these", "any", "of", "it", "them",
+        "warning", "warnings", "警告", "评论", "comment", "comments",
+        "thread", "threads", "issue", "issues", "finding", "findings", "意见",
+    }
+    words = [word for word in (command.argument or "").lower().split() if word not in FILLER]
+    wanted = " ".join(words).strip()
+    log(f"Resolve command: closing open threads matching {wanted or 'everything'}.")
+    if ctx.config.dry_run:
+        print(f"dry-run: would close the open threads matching {wanted or 'everything'}")
+        return 0
+
+    threads = []
+    try:
+        threads = ctx.gh.list_review_threads(ctx.owner, ctx.repo, ctx.number)
+    except Exception as exc:  # noqa: BLE001 - nothing to close without them
+        ctx.gh.post_comment(
+            ctx.owner, ctx.repo, ctx.number,
+            f"@{ctx.author} 读不到线程列表，详见 workflow 日志。",
+        )
+        log(f"Warning: could not list review threads: {exc}")
+        return 0
+
+    closed, kept = 0, 0
+    for thread in threads:
+        if thread.get("isResolved"):
+            continue
+        nodes = (thread.get("comments") or {}).get("nodes") or []
+        if not any(is_bot_author(node.get("author")) for node in nodes):
+            kept += 1
+            continue
+        text = " ".join(str(node.get("body") or "") for node in nodes).lower()
+        if wanted and not all(word in text for word in wanted.split()):
+            kept += 1
+            continue
+        try:
+            ctx.gh.resolve_review_thread(thread["id"])
+            closed += 1
+        except Exception as exc:  # noqa: BLE001 - one failure must not stop the rest
+            log(f"Warning: could not resolve a thread: {exc}")
+            kept += 1
+
+    body = (
+        f"未解决线程：关闭 {closed} 条"
+        + (f"（匹配「{wanted}」）" if wanted else "")
+        + (f"，保留 {kept} 条。" if kept else "。")
+    )
+    try:
+        ctx.gh.post_review(
+            ctx.owner, ctx.repo, ctx.number, body, event="COMMENT"
+        )
+    except Exception as exc:  # noqa: BLE001 - the closing already happened
+        log(f"Warning: could not post the resolve result as a review ({exc}).")
+        ctx.gh.post_comment(ctx.owner, ctx.repo, ctx.number, body)
+    log(body)
+    return 0
+
+
 def handle_settle_command(ctx: CommandContext, command: Command) -> int:
     """Re-judge the open threads, and approve if none are left.
 
@@ -2715,6 +2792,11 @@ COMMANDS: Tuple[CommandSpec, ...] = (
     CommandSpec(
         "rebuild", "note", "re-run the build/test/static steps only",
         handle_rebuild_command, stages=frozenset({"checks", "static"}),
+    ),
+    CommandSpec(
+        "resolve", "filter",
+        "close the open threads the filter names, without reviewing or changing code",
+        handle_resolve_command, stages=frozenset(),
     ),
     # Neither a build nor an analysis: the threads are judged again and the pull
     # request is approved when none are left, which is what someone who has just
