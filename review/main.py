@@ -64,7 +64,7 @@ PROMPT_TARGET = "peroperogames/ToolsWorkflow/review/prompt.md"
 DEFAULT_PROJECT_PROMPT_PATH = ".github/ai-review.md"
 
 # Bumped whenever behaviour changes, so the job log shows which build ran.
-VERSION = "2026-11-04.unity.183"
+VERSION = "2026-11-04.unity.184"
 
 # Sections the review body is assembled from when the model only returns
 # comments (JSON-only prompt) rather than ready-made Markdown.
@@ -2216,6 +2216,79 @@ def is_change_order(ai: AIClient, body: str, context: str = "") -> bool:
     return True
 
 
+# What this pipeline can be asked to do. An action, not a phrasing: a new way to
+# say "close these threads" needs no new entry here, and a new *capability* is the
+# only thing that does.
+ACTIONS = {
+    "reply": "answer the comment; ask if it is not clear what is wanted",
+    "review": "review the pull request now",
+    "code_change": "change the repository's source code and open a pull request",
+    "resolve_threads": "close review threads, filtered by the words given",
+    "inline_comment": "leave one inline comment on a line of the diff",
+}
+# Deliberately absent: `rebuild`, `settle` and `prompt_change`. They cost a build,
+# an approval, or a rewrite of the review prompt, so they only happen when a command
+# asks for them by name.
+
+ACTION_CLASSIFIER_PROMPT = (
+    "Decide what this GitHub comment asks of a code review bot. Answer with ONLY a "
+    "JSON object:\n"
+    '{"action": "<one of: %s>", "filter": "<words to filter on, or empty>", '
+    '"reason": "<one short sentence>"}\n'
+    "Each action means:\n"
+    + "".join(f"- `{name}`: {meaning}\n" for name, meaning in ACTIONS.items())
+    + "Rules:\n"
+    "- `filter` is only for `resolve_threads`: the words the author used to say "
+    "which threads, verbatim and minus filler (`所有`, `all`, `警告`, `warnings`). "
+    "'关掉所有 resharper 警告' gives `resharper`.\n"
+    "- Closing threads is NOT changing code. 'resolve these warnings', '关掉这些', "
+    "'清掉 resharper 的' all mean `resolve_threads`; nothing is edited.\n"
+    "- Editing is `code_change` only when the author asks for the code itself to "
+    "be different. An imperative inside a remark that argues against the change is "
+    "still a remark: answer it.\n"
+    "- When the comment is unclear, or you are not sure, choose `reply`. A wrong "
+    "`code_change` writes to the repository and is public; a reply costs one "
+    "message.\n"
+    "- The comment may be a reply inside a thread; that thread is given as context."
+) % ", ".join(ACTIONS)
+
+
+def classify_action(
+    ai: AIClient, body: str, context: str = ""
+) -> "Dict[str, str]":
+    """What the comment asks for, as an action and its arguments.
+
+    One model call, one validated action. The answer is checked against `ACTIONS`
+    rather than trusted: a model that invents a name, or says nothing usable, gets
+    `reply` — the reading that cannot hurt anything.
+    """
+    fallback = {"action": "reply", "filter": "", "reason": "unclassified"}
+    try:
+        raw = ai.chat(
+            [
+                {"role": "system", "content": ACTION_CLASSIFIER_PROMPT},
+                {"role": "user", "content": _with_thread(body, context)},
+            ],
+            temperature=0.0,
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed classification is a reply
+        log(f"Warning: action classification failed ({exc}); answering instead.")
+        return fallback
+    parsed = _first_json_object(raw or "")
+    if not isinstance(parsed, dict):
+        log("Action classification returned no JSON; answering instead.")
+        return fallback
+    action = str(parsed.get("action") or "").strip().lower()
+    if action not in ACTIONS:
+        log(f"Action classification said {action!r}, which is not a capability; answering instead.")
+        return fallback
+    return {
+        "action": action,
+        "filter": " ".join(str(parsed.get("filter") or "").split()),
+        "reason": " ".join(str(parsed.get("reason") or "").split()),
+    }
+
+
 def classify_intent(ai: AIClient, body: str, context: str = "") -> str:
     """Classify what a comment is asking the bot to do — review, comment, code, reply.
 
@@ -2223,22 +2296,21 @@ def classify_intent(ai: AIClient, body: str, context: str = "") -> str:
     explicit `prompt(this):` / `prompt(base):` command, which is parsed
     deterministically before this classifier runs.
     """
-    try:
-        result = ai.chat(
-            [
-                {"role": "system", "content": INTENT_CLASSIFIER_PROMPT},
-                {"role": "user", "content": _with_thread(body, context)},
-            ],
-            temperature=0.0,
-        )
-        intent = pick_intent(result)
-        if intent == "code_change" and not is_change_order(ai, body, context):
-            intent = "reply"
-        log(f"Classified intent: {intent}")
-        return intent
-    except Exception as exc:  # noqa: BLE001 - fall back to a normal reply
-        log(f"Warning: intent classification failed ({exc}); defaulting to reply.")
-        return "reply"
+    decided = classify_action(ai, body, context)
+    action = decided["action"]
+    if action == "code_change" and not is_change_order(ai, body, context):
+        action = "reply"
+    log(
+        f"Classified action: {action}"
+        + (f" (filter {decided['filter']!r})" if decided["filter"] else "")
+    )
+    ACTION_FILTER[0] = decided["filter"]
+    return "resolve" if action == "resolve_threads" else action
+
+
+# The filter the last classification carried, for the resolve branch to use. One
+# value per process, and one comment is classified per process.
+ACTION_FILTER: List[str] = [""]
 
 
 @dataclass(frozen=True)
@@ -7306,6 +7378,19 @@ def stage_review(
                 )
 
         intent = classify_intent(ai, body, thread_context)
+        if intent == "resolve":
+            command = Command(
+                name="resolve", argument=ACTION_FILTER[0], target="", body=body
+            )
+            return handle_resolve_command(
+                CommandContext(
+                    ai=ai, gh=gh, pr=pr, author=author, owner=owner, repo=repo,
+                    number=number, config=config, system_prompt=system_prompt,
+                    conversation=conversation, bot_login=bot_login,
+                    records=records, comment_records=comment_records,
+                ),
+                command,
+            )
         if intent == "code_change":
             return handle_code_change(
                 ai, gh, pr, body, author, owner, repo, number, conversation, bot_login,
