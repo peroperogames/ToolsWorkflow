@@ -64,7 +64,7 @@ PROMPT_TARGET = "peroperogames/ToolsWorkflow/review/prompt.md"
 DEFAULT_PROJECT_PROMPT_PATH = ".github/ai-review.md"
 
 # Bumped whenever behaviour changes, so the job log shows which build ran.
-VERSION = "2026-11-04.unity.180"
+VERSION = "2026-11-04.unity.181"
 
 # Sections the review body is assembled from when the model only returns
 # comments (JSON-only prompt) rather than ready-made Markdown.
@@ -4405,14 +4405,20 @@ def run_checks_and_static(
         return checks
 
     # Deterministic static analysis (ReSharper + the repo's .editorconfig) runs
-    # over every solution that covers the clone; its findings post as their own
-    # inline comments.
+    # over every solution that covers the clone. Its findings go out as ONE review:
+    # this path is the `rebuild` command, which has no review step to carry them, so
+    # posting them one at a time is one comment — and one notification — each.
+    # SQLite.net PR #3 arrived that way: 34 findings, 34 separate reviews.
+    held: List[Dict[str, Any]] = []
     checks.static_posted = run_static_analysis(
         gh, owner, repo, number, pr, static_files or files, config,
         clone_dir=checks.clone_dir, kind=checks.kind, unity=checks.unity,
+        collector=held,
     )
+    if held:
+        _post_unclaimed_static_comments(gh, owner, repo, number, pr, held)
     if checks.static_posted:
-        log(f"Static analysis posted {checks.static_posted} inline comment(s).")
+        log(f"Static analysis posted {checks.static_posted} finding(s) as one review.")
     return checks
 
 
