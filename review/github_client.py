@@ -476,13 +476,25 @@ class GitHubClient:
                 "POST", f"/repos/{owner}/{repo}/check-runs", json=payload
             )
         except RuntimeError as exc:
-            if "403" in str(exc) or "404" in str(exc):
+            # The API's own words, not a guess at the cause. `Checks: write` on the
+            # App's settings page is not enough on its own: the *installation* has
+            # to accept the updated permission, and the App has to be installed on
+            # this repository. Both look identical from here without the response.
+            said = " ".join(str(exc).split())[:400]
+            if "403" in str(exc):
                 log(
-                    "GitHub refused the check run — the App needs the 'Checks: write' "
-                    "permission for it; the comment still carries the result."
+                    "GitHub refused the check run (403); the App's Checks permission "
+                    "is granted but the installation may not have accepted it yet — "
+                    "the comment still carries the result. GitHub said: " + said
+                )
+            elif "404" in str(exc):
+                log(
+                    "GitHub answered 404 for the check run — the App is not installed "
+                    "on this repository, or its installation does not cover it — the "
+                    "comment still carries the result. GitHub said: " + said
                 )
             else:
-                log(f"Could not publish the check run: {exc}")
+                log(f"Could not publish the check run: {said}")
             return None
 
     def add_labels(self, owner: str, repo: str, number: int, labels: List[str]) -> Any:
