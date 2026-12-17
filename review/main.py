@@ -64,7 +64,7 @@ PROMPT_TARGET = "peroperogames/ToolsWorkflow/review/prompt.md"
 DEFAULT_PROJECT_PROMPT_PATH = ".github/ai-review.md"
 
 # Bumped whenever behaviour changes, so the job log shows which build ran.
-VERSION = "2026-11-04.unity.184"
+VERSION = "2026-11-04.unity.185"
 
 # Sections the review body is assembled from when the model only returns
 # comments (JSON-only prompt) rather than ready-made Markdown.
@@ -2243,6 +2243,8 @@ ACTION_CLASSIFIER_PROMPT = (
     "'关掉所有 resharper 警告' gives `resharper`.\n"
     "- Closing threads is NOT changing code. 'resolve these warnings', '关掉这些', "
     "'清掉 resharper 的' all mean `resolve_threads`; nothing is edited.\n"
+    "- A reply inside a thread that says `resolve` / `忽略` is about THAT thread: "
+    "leave `filter` empty and it closes only the thread the comment is in.\n"
     "- Editing is `code_change` only when the author asks for the code itself to "
     "be different. An imperative inside a remark that argues against the change is "
     "still a remark: answer it.\n"
@@ -2666,7 +2668,36 @@ def settle_scope(
     return wanted or None, changed_paths
 
 
-def handle_resolve_command(ctx: CommandContext, command: Command) -> int:
+ALL_WORDS = ("所有", "全部", "一切", "all", "every", "everything")
+
+
+def _thread_of_comment(
+    gh: GitHubClient, owner: str, repo: str, number: int, comment_id: Any
+) -> Optional[str]:
+    """The thread the given review comment belongs to, or None.
+
+    A reply inside a thread is about that thread: `忽略，resolve` next to one
+    finding closes that finding, never the rest of them.
+    """
+    if not isinstance(comment_id, int):
+        return None
+    try:
+        threads = gh.list_review_threads(owner, repo, number)
+    except Exception as exc:  # noqa: BLE001 - no scope is not "every thread"
+        log(f"Warning: could not look up the comment's thread: {exc}")
+        return None
+    for thread in threads:
+        nodes = (thread.get("comments") or {}).get("nodes") or []
+        if any(node.get("databaseId") == comment_id for node in nodes):
+            return str(thread.get("id"))
+    return None
+
+
+def handle_resolve_command(
+    ctx: CommandContext,
+    command: Command,
+    only_thread_id: Optional[str] = None,
+) -> int:
     """``@bot resolve [word]`` — close the open threads that word names.
 
     Not a review and not a code change: the author is saying "these are dealt
@@ -2694,6 +2725,25 @@ def handle_resolve_command(ctx: CommandContext, command: Command) -> int:
         print(f"dry-run: would close the open threads matching {wanted or 'everything'}")
         return 0
 
+    if not wanted and only_thread_id is None and not any(
+        word in (command.argument or "").lower()
+        or word in (command.body or "").lower()
+        for word in ALL_WORDS
+    ):
+        # No filter, no scope and no "all": there is no way to know which threads
+        # were meant, and closing every one to be helpful is what went wrong on
+        # ConfigKnight PR #1. Ask instead.
+        log("Resolve command with no filter and no scope: asking which threads.")
+        message = "要关哪些线程？给个筛选词（如 `resolve resharper`），或写 `resolve all` 关全部。"
+        try:
+            ctx.gh.post_review(
+                ctx.owner, ctx.repo, ctx.number, message, event="COMMENT"
+            )
+        except Exception as exc:  # noqa: BLE001
+            log(f"Warning: could not post the resolve question ({exc}).")
+            ctx.gh.post_comment(ctx.owner, ctx.repo, ctx.number, message)
+        return 0
+
     threads = []
     try:
         threads = ctx.gh.list_review_threads(ctx.owner, ctx.repo, ctx.number)
@@ -2708,6 +2758,9 @@ def handle_resolve_command(ctx: CommandContext, command: Command) -> int:
     closed, kept = 0, 0
     for thread in threads:
         if thread.get("isResolved"):
+            continue
+        if only_thread_id is not None and str(thread.get("id")) != only_thread_id:
+            kept += 1
             continue
         nodes = (thread.get("comments") or {}).get("nodes") or []
         if not any(is_bot_author(node.get("author")) for node in nodes):
@@ -7382,6 +7435,9 @@ def stage_review(
             command = Command(
                 name="resolve", argument=ACTION_FILTER[0], target="", body=body
             )
+            only_thread_id = _thread_of_comment(
+                gh, owner, repo, number, comment.get("id")
+            )
             return handle_resolve_command(
                 CommandContext(
                     ai=ai, gh=gh, pr=pr, author=author, owner=owner, repo=repo,
@@ -7390,6 +7446,7 @@ def stage_review(
                     records=records, comment_records=comment_records,
                 ),
                 command,
+                only_thread_id=only_thread_id,
             )
         if intent == "code_change":
             return handle_code_change(
