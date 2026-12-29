@@ -139,6 +139,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         DRY_RUN: ${{ inputs.dry-run }}
         REVIEW_WORK_DIR: ${{ inputs.state-dir }}
+        PROJECT_ROOT: ${{ inputs.project-root }}
         UNITY_EDITOR_VERSION: ${{ inputs.unity-editor-version }}
         UNITY_TEMPLATE: ${{ inputs.unity-template }}
         UNITY_SYNC_METHOD: ${{ inputs.unity-sync-method }}
@@ -153,6 +154,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         DRY_RUN: ${{ inputs.dry-run }}
         REVIEW_WORK_DIR: ${{ inputs.state-dir }}
+        PROJECT_ROOT: ${{ inputs.project-root }}
         INSPECT_DOTNET_SDK: ${{ inputs.resharper-dotnet-sdk }}
         INSPECT_BUILD: ${{ inputs.resharper-build }}
         INSPECT_IGNORE_RULES: ${{ inputs.resharper-ignore-rules }}
