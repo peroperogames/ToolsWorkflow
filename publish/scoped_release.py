@@ -323,6 +323,11 @@ def write_back(
         raise ReleaseError("the final version commit is not on the target branch")
     if _manifest_at(root, final, manifest) != version:
         raise ReleaseError("the final commit does not carry the requested version")
+    # A retry can start at the old tag while the branch already contains the
+    # version commit from the interrupted run.  Packaging must read that commit,
+    # not the old tag content that merely happens to be checked out.
+    if run("rev-parse", "HEAD", cwd=str(root)).stdout.strip() != final:
+        run("checkout", "--detach", final, cwd=str(root))
 
     tag_target = run("rev-parse", f"refs/tags/{tag}", cwd=str(root)).stdout.strip()
     if tag_target != final:
