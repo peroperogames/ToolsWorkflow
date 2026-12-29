@@ -914,7 +914,8 @@ jobs:
       ${{ !cancelled()
           && needs.publish.result == 'success'
           && (needs.external.result == 'success' || needs.external.result == 'skipped')
-          && (!contains(github.ref_name, '-') || endsWith(github.ref_name, '-base')) }}
+          && (!contains(inputs.release-version || inputs.release-tag || github.ref_name, '-')
+              || endsWith(inputs.release-version || inputs.release-tag || github.ref_name, '-base')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -932,6 +933,7 @@ jobs:
         with:
           repository: peroperogames/ToolsWorkflow
           token: ${{ steps.generate_token.outputs.token }}
+          ref: ${{ inputs.tools-ref || 'main' }}
           path: tools
           sparse-checkout: publish
 
@@ -940,7 +942,7 @@ jobs:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
           FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
           PROJECT_NAME: ${{ github.event.repository.name }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release-tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           # This job checks out ToolsWorkflow, not the package repository, so there is
           # no local git repository for `gh` to infer the repository from — it fails
