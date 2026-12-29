@@ -56,6 +56,18 @@ python main.py review     # the model's review and the thread settling
 python main.py cleanup    # delete a closed pull request's working directory
 ```
 
+### Limiting project discovery in a monorepo
+
+The optional `project-root` input (environment variable `PROJECT_ROOT`) limits
+which Unity packages, solutions and projects the checks stage may discover and
+build. It is a directory inside the pull request checkout; an absolute path,
+`..`, a missing directory or a symlink escaping the checkout fails the run.
+
+This is deliberately not a review scope. The model still sees the whole pull
+request and an approval still applies to the whole pull request. The setting only
+stops a package release review from selecting a sibling project or the
+repository's root solution. With no value, discovery remains whole-repository.
+
 The action passes one stage per step; running `main.py` bare does the three that make a review, which is what a manual run wants. A single stage is how you re-run just that part against a pull request that is already checked out, and an unknown stage name exits `2` rather than guessing. `cleanup` is not part of a review and is not in `all`: it is what a closed pull request gets instead of one.
 
 Every setting is reachable three ways: the `with:` input when calling the reusable workflow, the same input when using the composite action directly, and the environment variable when running `main.py` yourself. The table lists all three so they cannot drift apart.

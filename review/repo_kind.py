@@ -67,6 +67,30 @@ def _depth(path: Path, root: Path) -> int:
     return len(path.relative_to(root).parts)
 
 
+def project_root(clone_dir: str, scope: str = "") -> Path:
+    """The part of the clone in which a review may discover projects.
+
+    ``scope`` is the caller's optional, repository-relative project root.  A
+    scope is a boundary, not a hint: a missing directory, an absolute path, an
+    escape through ``..`` or a symlink, or a non-directory must fail instead of
+    falling back to the whole repository.
+    """
+    root = Path(clone_dir).resolve()
+    if not scope:
+        return root
+    candidate = Path(scope)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ValueError("project root must be a repository-relative path without '..'")
+    resolved = (root / candidate).resolve()
+    if resolved == root or root not in resolved.parents:
+        raise ValueError(
+            f"project root {scope!r} is not a directory inside the repository"
+        )
+    if not resolved.is_dir():
+        raise ValueError(f"project root {scope!r} is not a directory in this checkout")
+    return resolved
+
+
 def find_package(clone_dir: str) -> Tuple[str, str]:
     """``(name, root)`` of the UPM package in the clone, or ``("", "")``.
 
@@ -102,7 +126,9 @@ def find_solutions(clone_dir: str) -> List[str]:
     override = os.environ.get("INSPECT_TARGET", "").strip()
     root = Path(clone_dir)
     if override:
-        candidate = root / override
+        candidate = (root / override).resolve()
+        if candidate != root and root.resolve() not in candidate.parents:
+            raise ValueError("INSPECT_TARGET is outside the project root")
         return [str(candidate if candidate.exists() else override)]
 
     solutions = list(walk_files(root, lambda p: p.suffix.lower() in SOLUTION_SUFFIXES))
@@ -162,10 +188,16 @@ class Kind:
         return "no C# or Unity content"
 
 
-def detect(clone_dir: str) -> Kind:
-    """Classify the cloned pull-request head."""
-    package_name, package_root = find_package(clone_dir)
-    solutions = find_solutions(clone_dir)
+def detect(clone_dir: str, scope: str = "") -> Kind:
+    """Classify the clone, limiting discovery to ``scope`` when it is set.
+
+    Review scope only changes which projects this repository contributes to the
+    build, test and analysis steps.  The PR's diff and written review are not
+    filtered here.
+    """
+    root = project_root(clone_dir, scope)
+    package_name, package_root = find_package(str(root))
+    solutions = find_solutions(str(root))
     solution = solutions[0] if solutions else ""
 
     if package_name and solution:

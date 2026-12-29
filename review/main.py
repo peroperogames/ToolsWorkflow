@@ -4588,7 +4588,8 @@ def run_review_checks(
             "A network failure on the runner is the other cause, and the line above "
             "says which one it was."
         )
-    kind = repo_kind.detect(staging)
+    project_root = os.environ.get("PROJECT_ROOT", "").strip()
+    kind = repo_kind.detect(staging, project_root)
 
     # The Unity project directory is the PR's directory, and the CLI will not lay
     # one out where a path already exists — so for a package the project is
@@ -4605,7 +4606,7 @@ def run_review_checks(
     # manifest as a `file:` dependency, so a stale one is a package Unity cannot
     # find, and the solution is what the .NET step builds.
     if clone_dir and staging and clone_dir != staging:
-        kind = repo_kind.detect(clone_dir)
+        kind = repo_kind.detect(clone_dir, project_root)
     checks.kind = kind
     log(f"Repository kind: {kind.describe()}.")
 

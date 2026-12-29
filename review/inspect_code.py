@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import subproc
 import tool_path
+import repo_kind
 
 # Severity as reported by ReSharper -> whether we surface it. WARNING and above
 # are worth a comment; SUGGESTION/HINT are too noisy to post on every PR.
@@ -171,7 +172,10 @@ def _sample(paths: Sequence[str], limit: int = 6) -> str:
 def repo_settings(workdir: str) -> Optional[str]:
     """The repository's own ReSharper settings file, or None."""
     try:
-        for path in sorted(Path(workdir).rglob("*.DotSettings")):
+        search_root = repo_kind.project_root(
+            workdir, os.environ.get("PROJECT_ROOT", "").strip()
+        )
+        for path in sorted(search_root.rglob("*.DotSettings")):
             if path.is_file():
                 return str(path)
     except OSError as exc:

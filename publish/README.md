@@ -32,6 +32,28 @@ That caller is the whole of the default: one channel, and nothing else to pass.
 `permissions:` is what makes the two extra channels possible at all — see
 [The two runners](#the-two-runners).
 
+## A package inside a monorepo
+
+`scope-path` is an opt-in boundary for packages that share a repository with
+other projects. When it is set, package discovery, README and version-property
+rewrites and the Git write-back all stay below that directory. The workflow does
+not copy the repository README into the package and does not scan sibling
+`.csproj`/`.props` files. A path that leaves the repository, including through a
+symlink, stops the run.
+
+For a tag whose name carries a package prefix, pass `release-version` separately
+from `release-tag` (for example `1.2.3` and `unity-bridge/v1.2.3`), and name the
+branch that receives the version commit with `target-branch`. The scoped writer
+creates a version-only commit when needed, fast-forwards the target branch,
+moves only that exact release tag, and verifies the tag points at the final
+commit. A retry checks the branch and tag independently instead of creating a
+second version commit. The tag is therefore mutable by the publisher; do not use
+it as an immutable source identity.
+
+`tools-ref` pins the checkout of the ToolsWorkflow scripts used by a scoped run
+to the same immutable commit as its caller. It is optional so existing callers
+retain the default-branch checkout behavior.
+
 ## Channels
 
 `channels` is a comma-separated list. **PeroNPM is the default**, because it is the

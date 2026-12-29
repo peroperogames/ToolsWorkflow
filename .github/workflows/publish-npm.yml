@@ -66,6 +66,38 @@ on:
         required: false
         type: string
         default: ''
+      scope-path:
+        description: >-
+          Opt-in package and write boundary for a release in a monorepo. When set,
+          project/version discovery and write-back stay below this directory; the
+          legacy whole-repository behavior is retained when it is empty.
+        required: false
+        type: string
+        default: ''
+      release-version:
+        description: >-
+          Normalized version for callers whose release tag carries a package path.
+          Empty keeps the original version-from-tag behavior.
+        required: false
+        type: string
+        default: ''
+      release-tag:
+        description: Actual release tag used by scoped write-back. Empty uses the event ref.
+        required: false
+        type: string
+        default: ''
+      target-branch:
+        description: Branch that receives the scoped version commit. Empty uses the legacy release logic.
+        required: false
+        type: string
+        default: ''
+      tools-ref:
+        description: >-
+          Optional immutable ToolsWorkflow commit from which scoped packaging
+          scripts are checked out. Empty keeps the legacy default-branch clone.
+        required: false
+        type: string
+        default: ''
     secrets:
       APP_ID:
         required: true   # GitHub App ID
@@ -132,6 +164,11 @@ jobs:
     env:
       EXPECTED_PACKAGE_PREFIX: ${{ inputs.expected-package-prefix || 'com.prpr' }}
       NPM_URL: ${{ secrets.NPM_URL }}
+      SCOPE_PATH: ${{ inputs.scope-path }}
+      RELEASE_VERSION: ${{ inputs.release-version }}
+      RELEASE_TAG: ${{ inputs.release-tag || github.ref_name }}
+      TOOLS_REF: ${{ inputs.tools-ref }}
+      TARGET_BRANCH: ${{ inputs.target-branch }}
       # The ci_cd checkout goes under the runner's own writable scratch space —
       # `$RUNNER_TEMP`, which every step gets as an environment variable. It used
       # to be /devops, at the filesystem root: the job runs as the runner's user,
@@ -154,11 +191,16 @@ jobs:
         with:
           token: ${{ steps.generate_token.outputs.token }}
           fetch-depth: 0
+          ref: ${{ inputs.release-tag || github.ref }}
 
       - name: Clone ci_cd repository
         run: |
           mkdir -p "$RUNNER_TEMP/devops"
           git clone https://x-access-token:${{ steps.generate_token.outputs.token }}@github.com/peroperogames/ToolsWorkflow.git "$RUNNER_TEMP/devops/ToolsWorkflow"
+          if [ -n "$TOOLS_REF" ]; then
+            git -C "$RUNNER_TEMP/devops/ToolsWorkflow" fetch origin "$TOOLS_REF"
+            git -C "$RUNNER_TEMP/devops/ToolsWorkflow" reset --hard FETCH_HEAD
+          fi
 
       # Which registries this release goes to, decided before anything is built or
       # committed: an unknown channel name or a missing project stops the run here
@@ -175,8 +217,19 @@ jobs:
         run: |
           tools="$RUNNER_TEMP/devops/ToolsWorkflow/publish"
 
-          # Where the package is. A caller may name it; the repository knows.
-          PACKAGE_DIR=$(bash "$tools/package_dir.sh" "$GITHUB_WORKSPACE" "$HINT_DIR") || exit 1
+          # Where the package is. A scoped release requires an explicit boundary;
+          # the legacy path keeps the old shallowest-package discovery.
+          if [ -n "$SCOPE_PATH" ]; then
+            PACKAGE_DIR=$(python3 "$tools/scoped_release.py" \
+              --root "$GITHUB_WORKSPACE" --scope "$SCOPE_PATH" \
+              --working-directory "$HINT_DIR" --resolve-only) || exit 1
+            if [ -z "$RELEASE_VERSION" ] || [ -z "$TARGET_BRANCH" ]; then
+              echo "::error::A scoped release needs release-version and target-branch." >&2
+              exit 1
+            fi
+          else
+            PACKAGE_DIR=$(bash "$tools/package_dir.sh" "$GITHUB_WORKSPACE" "$HINT_DIR") || exit 1
+          fi
           PACKAGE_ROOT="$GITHUB_WORKSPACE"
           if [ "$PACKAGE_DIR" != "." ]; then
             PACKAGE_ROOT="$GITHUB_WORKSPACE/$PACKAGE_DIR"
@@ -188,7 +241,7 @@ jobs:
           # repository without a project is not an error for it.
           # What this tag is allowed to publish to. A base release and a prerelease
           # go to PeroNPM alone, so they must not need a project they will not pack.
-          allowed=$(bash "$tools/channels_for_tag.sh" "$CHANNELS" "${GITHUB_REF_NAME:-}") || exit 1
+          allowed=$(bash "$tools/channels_for_tag.sh" "$CHANNELS" "${RELEASE_VERSION:-${GITHUB_REF_NAME:-}}") || exit 1
           NUGET_PROJECT="$HINT_NUGET"
           if [ -z "$NUGET_PROJECT" ] && printf '%s' "$allowed" | tr ',' ' ' | grep -qiw nuget; then
             NUGET_PROJECT=$(bash "$tools/nuget_project.sh" "$GITHUB_WORKSPACE") || exit 1
@@ -218,6 +271,18 @@ jobs:
           export NUGET_PROJECT
           NUGET_USER="$HINT_USER" bash "$tools/resolve_channels.sh"
 
+      - name: Commit the scoped version and move only its release tag
+        if: ${{ inputs.scope-path != '' }}
+        env:
+          GITHUB_TOKEN: ${{ steps.generate_token.outputs.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          python3 "$RUNNER_TEMP/devops/ToolsWorkflow/publish/scoped_release.py" \
+            --root "$GITHUB_WORKSPACE" --scope "$SCOPE_PATH" \
+            --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --branch "$TARGET_BRANCH"
+
       # Packed here, before the packaging renames anything: changefoldername.sh puts
       # a `~` on the folders package.json refers to, and a project inside one of
       # them would no longer be at the path the repository names. The version on the
@@ -231,7 +296,7 @@ jobs:
         # `nuget-project` means what the repository shows.
         working-directory: ${{ github.workspace }}
         env:
-          CI_COMMIT_TAG: ${{ github.ref_name }}
+          CI_COMMIT_TAG: ${{ inputs.release-version || github.ref_name }}
         run: |
           # A job step's PATH is not the interactive shell's: a runner can hold the
           # SDK under ~/.dotnet and still have no `dotnet` here, which is what
@@ -282,7 +347,7 @@ jobs:
 
       - name: Package preprocess
         env:
-          CI_COMMIT_TAG: ${{ github.ref_name }}
+          CI_COMMIT_TAG: ${{ inputs.release-version || github.ref_name }}
         run: |
           cd "$PACKAGE_ROOT"
           bash "$RUNNER_TEMP/devops/ToolsWorkflow/publish/package_preprocess.sh"
@@ -297,9 +362,10 @@ jobs:
       # step therefore works from the repository root and reads the manifest through
       # the package directory.
       - name: Update the README's version
+        if: ${{ inputs.scope-path == '' }}
         working-directory: ${{ github.workspace }}
         env:
-          CI_COMMIT_TAG: ${{ github.ref_name }}
+          CI_COMMIT_TAG: ${{ inputs.release-version || github.ref_name }}
         run: |
           PACKAGE_NAME=$(grep '"name"' "$PACKAGE_DIR/package.json" | head -1 | sed 's/.*"name": *"\([^"]*\)".*/\1/')
           NEW_VERSION=$(grep '"version"' "$PACKAGE_DIR/package.json" | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
@@ -323,6 +389,7 @@ jobs:
       # in `Unity/` and its project at `Core/`, and a scan of the package directory
       # only ever found one of them.
       - name: Update the assembly version properties
+        if: ${{ inputs.scope-path == '' }}
         working-directory: ${{ github.workspace }}
         run: |
           NEW_VERSION=$(grep '"version"' "$PACKAGE_DIR/package.json" | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
@@ -406,6 +473,7 @@ jobs:
       # assembly is a binary both sides changed, and that rebase cannot succeed; the
       # version is already where it belongs, so there is nothing to push.
       - name: Commit version update
+        if: ${{ inputs.scope-path == '' }}
         id: commit_version
         working-directory: ${{ github.workspace }}
         env:
@@ -448,7 +516,7 @@ jobs:
           fi
 
       - name: Push changes
-        if: ${{ env.committed == 'true' }}
+        if: ${{ inputs.scope-path == '' && env.committed == 'true' }}
         env:
             TAG: ${{ github.event.release.tag_name }}
             TARGET_HINT: ${{ github.event.release.target_commitish }}
@@ -500,6 +568,7 @@ jobs:
       # version commit and before anything is packed: part of the published package,
       # never part of the commit, and only when the package has no README of its own.
       - name: Give the package the repository's README
+        if: ${{ inputs.scope-path == '' }}
         working-directory: ${{ github.workspace }}
         run: |
           if [ "$PACKAGE_DIR" = "." ]; then
@@ -572,9 +641,11 @@ jobs:
         if: ${{ steps.channels.outputs.DO_PERONPM == 'true' }}
         run: |
           cd "$PACKAGE_ROOT"
+          extra=()
+          if [ -n "$SCOPE_PATH" ]; then extra+=(--ignore-scripts); fi
           log="$RUNNER_TEMP/npm-publish-peronpm.log"
           for i in {1..3}; do
-            if npm publish --registry "$NPM_URL" --verbose > "$log" 2>&1; then
+            if npm publish --registry "$NPM_URL" --verbose "${extra[@]}" > "$log" 2>&1; then
               cat "$log"
               exit 0
             fi

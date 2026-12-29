@@ -70,6 +70,14 @@ on:
         required: false
         type: string
         default: '.github/ai-review.md'
+      project-root:
+        description: >-
+          Repository-relative directory in which Unity/.NET projects may be
+          discovered. Empty keeps whole-repository discovery; review scope and
+          approval are unchanged.
+        required: false
+        type: string
+        default: ''
       unity-editor-version:
         description: 'Editor version the per-PR Unity project is created for.'
         required: false
@@ -150,6 +158,7 @@ jobs:
           dry-run: ${{ inputs.dry-run }}
           state-dir: ${{ inputs.state-dir }}
           project-prompt-path: ${{ inputs.project-prompt-path }}
+          project-root: ${{ inputs.project-root }}
           unity-editor-version: ${{ inputs.unity-editor-version }}
           unity-template: ${{ inputs.unity-template }}
           unity-sync-method: ${{ inputs.unity-sync-method }}

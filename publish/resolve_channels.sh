@@ -30,6 +30,9 @@ NUGET_USER="${NUGET_USER:-}"
 # 工程"。
 here="$(dirname "${BASH_SOURCE[0]}")"
 TRIGGER_TAG="${GITHUB_REF_NAME:-${TAG:-${CI_COMMIT_TAG:-}}}"
+# A caller whose Git tag carries a package prefix supplies the normalized
+# version separately. Channel rules reason about the version, not that prefix.
+TRIGGER_TAG="${RELEASE_VERSION:-$TRIGGER_TAG}"
 source "$here/version_from_tag.sh"
 if [ -n "$TRIGGER_TAG" ]; then
     VERSION=$(extract_version "$TRIGGER_TAG") || exit 1
