@@ -62,6 +62,13 @@ inputs:
     description: 'Path to the reviewed repository''s own review criteria, read from the PR head. Empty to disable.'
     required: false
     default: '.github/ai-review.md'
+  project-root:
+    description: >-
+      Repository-relative directory in which Unity/.NET projects may be
+      discovered for build, test and analysis. Empty keeps whole-repository
+      discovery. This does not narrow the PR diff or the review's approval.
+    required: false
+    default: ''
   unity-editor-version:
     description: 'Editor version the per-PR Unity project is created for.'
     required: false
@@ -220,6 +227,7 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
         REVIEW_WORK_DIR: ${{ inputs.state-dir }}
         PROJECT_PROMPT_PATH: ${{ inputs.project-prompt-path }}
+        PROJECT_ROOT: ${{ inputs.project-root }}
         # The review step posts the rebuild comment, which is the only comment a
         # `rebuild` run leaves: it links at the artifact the upload already made.
         REVIEW_ARTIFACT_URL: ${{ steps.upload-reports.outputs.artifact-url }}
