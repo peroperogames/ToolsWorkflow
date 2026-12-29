@@ -81,7 +81,9 @@ def _replace_package_version(path: Path, version: str) -> None:
     path.write_text(updated, encoding="utf-8")
 
 
-def _replace_readme_version(path: Path, package_name: str, version: str) -> None:
+def _replace_readme_version(
+    path: Path, package_name: str, version: str, tag: str
+) -> None:
     if not path.is_file():
         return
     script = Path(__file__).with_name("update_readme_version.sh")
@@ -89,7 +91,7 @@ def _replace_readme_version(path: Path, package_name: str, version: str) -> None
     env.update(
         PACKAGE_NAME=package_name,
         NEW_VERSION=version,
-        GIT_REF=version,
+        GIT_REF=tag,
     )
     result = subprocess.run(
         ["bash", str(script), str(path)],
@@ -124,7 +126,7 @@ def _replace_msbuild_versions(path: Path, version: str) -> bool:
     return True
 
 
-def update_version_files(root: Path, scope: Path, version: str) -> List[str]:
+def update_version_files(root: Path, scope: Path, version: str, tag: str) -> List[str]:
     package = scope
     manifest = package / "package.json"
     if not manifest.is_file():
@@ -135,7 +137,7 @@ def update_version_files(root: Path, scope: Path, version: str) -> List[str]:
         raise ReleaseError("package.json has no name")
     if data.get("version") != version:
         _replace_package_version(manifest, version)
-    _replace_readme_version(package / "README.md", name, version)
+    _replace_readme_version(package / "README.md", name, version, tag)
 
     for dirpath, dirnames, filenames in os.walk(package):
         dirnames[:] = sorted(
@@ -299,7 +301,7 @@ def write_back(
                 raise ReleaseError(
                     f"{branch} has version {remote_version}; refusing to replace it with {version}"
                 )
-            update_version_files(root, scope, version)
+            update_version_files(root, scope, version, tag)
             validate_scope_dirty(root, scope)
             changed = [
                 line for line in run("diff", "--name-only", cwd=str(root)).stdout.splitlines()
